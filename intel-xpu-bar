@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+pci=/sys/bus/pci/devices
+size_index=14
+required=$((1 << (20 + size_index)))
+
+bar_size() {
+    local start end flags
+    read -r start end flags < <(sed -n '3p' "$1/resource")
+    if (( start == 0 )); then
+        echo 0
+    else
+        echo "$((end - start + 1))"
+    fi
+}
+
+ensure_bar() {
+    local gpu=$1 address=${1##*/} resize bitmap driver= actual
+    if (( $(bar_size "$gpu") < required )); then
+        resize=$gpu/resource2_resize
+        [[ -w "$resize" ]] || { echo "BAR 2 resizing unavailable for $address." >&2; return 1; }
+        bitmap=$(<"$resize")
+        (( (16#$bitmap & (1 << size_index)) != 0 )) || {
+            echo "BAR 2 on $address does not support 16 GiB." >&2
+            return 1
+        }
+        if [[ -L "$gpu/driver" ]]; then
+            driver=$(readlink -f "$gpu/driver")
+            [[ ${driver##*/} == xe ]] || { echo "Unexpected driver for $address." >&2; return 1; }
+            printf '%s\n' "$address" > "$driver/unbind"
+        fi
+        local rc=0
+        printf '%s\n' "$size_index" > "$resize" || rc=$?
+        if [[ -n $driver ]]; then
+            printf '%s\n' "$address" > "$driver/bind"
+        fi
+        (( rc == 0 )) || { echo "BAR 2 resize failed on $address." >&2; return 1; }
+    fi
+    actual=$(bar_size "$gpu")
+    if (( actual != required )); then
+        echo "Intel Arc Pro B50 at $address has a $actual-byte BAR 2." >&2
+        return 1
+    fi
+    echo "Intel Arc Pro B50 at $address has a 16 GiB BAR 2."
+}
+
+found=0
+failed=0
+for dev in "$pci"/*; do
+    [[ $(<"$dev/vendor") == 0x8086 && $(<"$dev/device") == 0xe212 ]] || continue
+    [[ $(<"$dev/subsystem_vendor") == 0x8086 && $(<"$dev/subsystem_device") == 0x1114 ]] || continue
+    found=$((found + 1))
+    ensure_bar "$dev" || failed=$((failed + 1))
+done
+if (( found == 0 )); then
+    echo "Intel Arc Pro B50 absent."
+    exit 0
+fi
+(( failed == 0 ))
