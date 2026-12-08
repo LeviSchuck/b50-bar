@@ -1,0 +1,13 @@
+[Unit]
+Description=Ensure a 16 GiB PCIe BAR on the Intel Arc Pro B50
+After=systemd-udev-trigger.service
+Before=multi-user.target display-manager.service docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/intel-xpu-bar
+RemainAfterExit=yes
+TimeoutStartSec=30
+
+[Install]
+WantedBy=multi-user.target
